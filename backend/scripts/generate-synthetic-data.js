@@ -279,7 +279,6 @@ function generateBookings(random, rides, users) {
       passengerNote: pick(random, ['', 'I will wait at the hub', 'Please confirm pickup']),
       driverResponseNote: status === 'REJECTED' ? 'No seats available' : '',
       fareAmount: ride.contribution,
-      verificationOtp: String(1000 + (index % 9000)),
       createdAt: isoDate(new Date(new Date(ride.departureTime).getTime() - integer(random, 1, 72) * 3600000)),
       updatedAt: isoDate(new Date(REFERENCE_DATE.getTime() - integer(random, 0, 20) * 3600000)),
     });

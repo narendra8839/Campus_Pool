@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { withoutVerificationOtp } = require('../src/utils/bookingPrivacy');
 
-test('removes the passenger verification OTP from shared booking data', () => {
+test('does not expose legacy OTP values in shared booking data', () => {
   const booking = {
     id: 'booking-1',
     status: 'ACCEPTED',

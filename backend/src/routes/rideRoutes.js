@@ -5,6 +5,8 @@ const {
   searchRides,
   getRideById,
   getMyOfferedRides,
+  updateRideLiveLocation,
+  getRideLiveLocation,
   updateRideStatus,
   cancelRide,
 } = require('../controllers/rideController');
@@ -15,6 +17,9 @@ router.route('/')
   .post(protect, createRide);
 
 router.get('/my-rides', protect, getMyOfferedRides);
+router.route('/:id/live-location')
+  .get(protect, getRideLiveLocation)
+  .put(protect, updateRideLiveLocation);
 
 router.route('/:id')
   .get(protect, getRideById)

@@ -7,7 +7,8 @@ const {
   getMyBookings,
   getRideBookings,
   getDriverBookings,
-  verifyBookingOtp,
+  requestBookingArrivalConfirmation,
+  confirmBookingArrival,
 } = require('../controllers/bookingController');
 const { protect } = require('../middleware/authMiddleware');
 
@@ -17,6 +18,7 @@ router.get('/driver-requests', protect, getDriverBookings);
 router.get('/ride/:rideId', protect, getRideBookings);
 router.patch('/:id/respond', protect, respondToBooking);
 router.patch('/:id/cancel', protect, cancelBooking);
-router.post('/:id/verify-otp', protect, verifyBookingOtp);
+router.post('/:id/request-arrival-confirmation', protect, requestBookingArrivalConfirmation);
+router.post('/:id/confirm-arrival', protect, confirmBookingArrival);
 
 module.exports = router;

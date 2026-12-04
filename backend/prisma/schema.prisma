@@ -142,6 +142,7 @@ model Ride {
   passengerGenderPreference String  @default("any")
   notes                     String? @default("")
   status                    String  @default("SCHEDULED") // SCHEDULED, ONGOING, COMPLETED, CANCELLED
+  liveLocation              RideLiveLocation?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -153,6 +154,18 @@ model Ride {
   @@index([departureTime, status])
   @@index([corridorId, departureTime])
   @@map("rides")
+}
+
+model RideLiveLocation {
+  rideId     String   @id
+  ride       Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  latitude   Float
+  longitude  Float
+  accuracy   Float?
+  capturedAt DateTime
+  updatedAt  DateTime @updatedAt
+
+  @@map("ride_live_locations")
 }
 
 model Booking {
@@ -172,10 +185,13 @@ model Booking {
 
   seatsRequested     Int     @default(1)
   status             String  @default("PENDING") // PENDING, ACCEPTED, REJECTED, CANCELLED, COMPLETED
+  arrivalRequestedAt DateTime?
+  passengerArrivalConfirmedAt DateTime?
   passengerNote      String? @default("")
   driverResponseNote String? @default("")
   fareAmount         Float   @default(0.0)
-  verificationOtp    String  @default("1234")
+  // Retained for existing database compatibility; no longer populated or used.
+  verificationOtp    String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

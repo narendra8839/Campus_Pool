@@ -10,6 +10,7 @@ const {
   respondToBooking: transitionBooking,
 } = require('../services/bookingApprovalService');
 const { withoutVerificationOtp } = require('../utils/bookingPrivacy');
+const { canRequestArrivalConfirmation } = require('../services/rideArrivalService');
 const RIDE_GENDER_PREFERENCES = new Set(['any', 'male', 'female', 'other']);
 
 // @desc    Request a lift / book a seat
@@ -122,13 +123,17 @@ const createBooking = async (req, res, next) => {
       destination: parsedDropoff,
     });
     const fare = farePerSeat * requestedSeats;
-    const otp = Math.floor(1000 + Math.random() * 9000).toString();
 
     const booking = await prisma.$transaction(async (tx) => {
       // Serialize requests by passenger and ride to prevent duplicate active
       // bookings when two submissions arrive at the same time.
       const lockKey = `booking:${rideId}:${req.user.id}`;
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await tx.$queryRaw`
+        WITH advisory_lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+        )
+        SELECT 1 FROM advisory_lock
+      `;
 
       const existingBooking = await tx.booking.findFirst({
         where: {
@@ -154,7 +159,6 @@ const createBooking = async (req, res, next) => {
           seatsRequested: requestedSeats,
           passengerNote: passengerNote || '',
           fareAmount: fare,
-          verificationOtp: otp,
         },
         include: {
           passenger: {
@@ -183,7 +187,7 @@ const createBooking = async (req, res, next) => {
     res.status(201).json({
       success: true,
       message: 'Lift request sent successfully to the driver',
-      data: booking,
+      data: withoutVerificationOtp(booking),
     });
   } catch (error) {
     next(error);
@@ -440,22 +444,18 @@ const getDriverBookings = async (req, res, next) => {
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings,
+      data: bookings.map(withoutVerificationOtp),
     });
   } catch (error) {
     next(error);
   }
 };
 
-// @desc    Verify passenger boarding OTP
-// @route   POST /api/bookings/:id/verify-otp
-// @access  Private (Driver)
-const verifyBookingOtp = async (req, res, next) => {
+const requestBookingArrivalConfirmation = async (req, res, next) => {
   try {
-    const { otp } = req.body;
     const booking = await prisma.booking.findUnique({
       where: { id: req.params.id },
-      include: { ride: true, passenger: true },
+      include: { ride: true },
     });
 
     if (!booking) {
@@ -468,30 +468,170 @@ const verifyBookingOtp = async (req, res, next) => {
     if (booking.ride.driverId !== req.user.id) {
       return res.status(403).json({
         success: false,
-        message: 'Not authorized to verify OTP for this booking',
+        message: 'Only this ride’s driver can request arrival confirmation.',
       });
     }
 
-    if (booking.status !== 'ACCEPTED') {
+    if (booking.ride.status !== 'ONGOING' || booking.status !== 'ACCEPTED') {
       return res.status(400).json({
         success: false,
-        message: `Cannot verify OTP for a ${booking.status.toLowerCase()} booking`,
+        message: 'Arrival confirmation can only be requested for an accepted passenger during an ongoing ride.',
       });
     }
 
-    if (booking.verificationOtp !== otp?.trim()) {
-      return res.status(400).json({
+    if (booking.arrivalRequestedAt) {
+      return res.json({
+        success: true,
+        message: 'Arrival confirmation has already been requested.',
+        data: withoutVerificationOtp(booking),
+      });
+    }
+
+    const updatedBooking = await prisma.$transaction(async (tx) => {
+      const currentBooking = await tx.booking.findUnique({
+        where: { id: booking.id },
+        include: { ride: true },
+      });
+      const location = await tx.rideLiveLocation.findUnique({
+        where: { rideId: booking.rideId },
+      });
+      if (
+        !currentBooking ||
+        currentBooking.ride.status !== 'ONGOING' ||
+        currentBooking.status !== 'ACCEPTED' ||
+        currentBooking.arrivalRequestedAt ||
+        !canRequestArrivalConfirmation(currentBooking, location)
+      ) {
+        return null;
+      }
+
+      const updated = await tx.booking.updateMany({
+        where: {
+          id: booking.id,
+          status: 'ACCEPTED',
+          arrivalRequestedAt: null,
+        },
+        data: { arrivalRequestedAt: new Date() },
+      });
+      if (updated.count !== 1) return null;
+
+      return tx.booking.findUnique({ where: { id: booking.id } });
+    });
+    if (!updatedBooking) {
+      return res.status(409).json({
         success: false,
-        message: 'Invalid OTP. Please check the 4-digit code provided by the passenger.',
+        message: 'The driver must be within 300 metres of the passenger’s drop-off with a recent location update, and the ride must still be active.',
       });
     }
 
     res.json({
       success: true,
-      message: 'Passenger OTP verified successfully! Boarding confirmed.',
-      data: withoutVerificationOtp(booking),
+      message: 'Arrival confirmation requested from the passenger.',
+      data: withoutVerificationOtp(updatedBooking),
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+const confirmBookingArrival = async (req, res, next) => {
+  try {
+    const booking = await prisma.booking.findUnique({
+      where: { id: req.params.id },
+      include: { ride: true },
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: 'Booking not found',
+      });
+    }
+
+    if (booking.passengerId !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only the booked passenger can confirm arrival.',
+      });
+    }
+
+    if (
+      booking.status === 'COMPLETED' &&
+      booking.passengerArrivalConfirmedAt
+    ) {
+      return res.json({
+        success: true,
+        message: 'Arrival was already confirmed.',
+        data: withoutVerificationOtp(booking),
+      });
+    }
+
+    if (
+      booking.ride.status !== 'ONGOING' ||
+      booking.status !== 'ACCEPTED' ||
+      !booking.arrivalRequestedAt
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'There is no active arrival confirmation request for this booking.',
+      });
+    }
+
+    const updatedBooking = await prisma.$transaction(async (tx) => {
+      const currentBooking = await tx.booking.findUnique({
+        where: { id: booking.id },
+        include: { ride: true },
+      });
+      if (
+        !currentBooking ||
+        currentBooking.ride.status !== 'ONGOING' ||
+        currentBooking.passengerId !== req.user.id ||
+        currentBooking.status !== 'ACCEPTED' ||
+        !currentBooking.arrivalRequestedAt
+      ) {
+        const error = new Error(
+          'There is no active arrival confirmation request for this booking.',
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const updated = await tx.booking.updateMany({
+        where: {
+          id: booking.id,
+          passengerId: req.user.id,
+          status: 'ACCEPTED',
+          arrivalRequestedAt: { not: null },
+        },
+        data: {
+          status: 'COMPLETED',
+          passengerArrivalConfirmedAt: new Date(),
+        },
+      });
+
+      if (updated.count !== 1) {
+        const error = new Error(
+          'This booking changed before arrival could be confirmed. Refresh and try again.',
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+
+      return tx.booking.findUnique({ where: { id: booking.id } });
+    });
+
+    res.json({
+      success: true,
+      message: 'Arrival confirmed successfully.',
+      data: withoutVerificationOtp(updatedBooking),
+    });
+  } catch (error) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
     next(error);
   }
 };
@@ -503,5 +643,6 @@ module.exports = {
   getMyBookings,
   getRideBookings,
   getDriverBookings,
-  verifyBookingOtp,
+  requestBookingArrivalConfirmation,
+  confirmBookingArrival,
 };

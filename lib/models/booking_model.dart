@@ -16,7 +16,8 @@ class BookingModel {
   final String passengerNote;
   final String driverResponseNote;
   final double fareAmount;
-  final String verificationOtp;
+  final DateTime? arrivalRequestedAt;
+  final DateTime? passengerArrivalConfirmedAt;
   final DateTime createdAt;
   final DateTime updatedAt;
   final UserModel? passenger;
@@ -37,7 +38,8 @@ class BookingModel {
     this.passengerNote = '',
     this.driverResponseNote = '',
     this.fareAmount = 0.0,
-    this.verificationOtp = '',
+    this.arrivalRequestedAt,
+    this.passengerArrivalConfirmedAt,
     required this.createdAt,
     required this.updatedAt,
     this.passenger,
@@ -85,7 +87,11 @@ class BookingModel {
       passengerNote: _parseString(json, 'passengerNote'),
       driverResponseNote: _parseString(json, 'driverResponseNote'),
       fareAmount: _parseDouble(json, 'fareAmount') ?? 0.0,
-      verificationOtp: _parseString(json, 'verificationOtp'),
+      arrivalRequestedAt: _parseDateTime(json, 'arrivalRequestedAt'),
+      passengerArrivalConfirmedAt: _parseDateTime(
+        json,
+        'passengerArrivalConfirmedAt',
+      ),
       createdAt: created,
       updatedAt: updated,
       passenger: parsedPassenger,
@@ -109,7 +115,9 @@ class BookingModel {
       'passengerNote': passengerNote,
       'driverResponseNote': driverResponseNote,
       'fareAmount': fareAmount,
-      'verificationOtp': verificationOtp,
+      'arrivalRequestedAt': arrivalRequestedAt?.toIso8601String(),
+      'passengerArrivalConfirmedAt': passengerArrivalConfirmedAt
+          ?.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
       'passenger': passenger?.toJson(),

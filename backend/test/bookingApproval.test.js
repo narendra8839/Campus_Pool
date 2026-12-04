@@ -39,7 +39,9 @@ function createTestStore(availableSeats, bookings) {
         return { count: 1 };
       },
       async findUnique({ where }) {
-        return where.id === ride.id ? { totalSeats: ride.totalSeats } : null;
+        return where.id === ride.id
+          ? { totalSeats: ride.totalSeats, status: ride.status }
+          : null;
       },
     },
     booking: {
@@ -167,6 +169,24 @@ test('concurrent cancellations restore accepted seats only once', async () => {
   assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
   assert.equal(store.ride.availableSeats, 2);
   assert.equal(store.bookingById.get('booking-1').status, 'CANCELLED');
+});
+
+test('does not allow cancelling an accepted booking during an ongoing ride', async () => {
+  const store = createTestStore(1, [
+    { id: 'booking-1', status: 'ACCEPTED', seatsRequested: 1 },
+  ]);
+  store.ride.status = 'ONGOING';
+
+  await assert.rejects(
+    store.runTransaction((tx) =>
+      cancelBooking(tx, store.bookingById.get('booking-1')),
+    ),
+    (error) =>
+      error instanceof BookingConflictError &&
+      /cannot be cancelled during an ongoing ride/.test(error.message),
+  );
+  assert.equal(store.ride.availableSeats, 1);
+  assert.equal(store.bookingById.get('booking-1').status, 'ACCEPTED');
 });
 
 test('concurrent cancellation and approval preserve the ride capacity', async () => {

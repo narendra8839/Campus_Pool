@@ -95,7 +95,7 @@ async function main() {
   }
   const booking = await prisma.booking.create({ data: {
     id: id('booking', 'seed'), rideId: rides[0].id, passengerId: users[2].id, pickupName: 'Market Yard Corner',
-    dropName: 'VIT College', seatsRequested: 1, status: 'ACCEPTED', fareAmount: 50, verificationOtp: '1234',
+    dropName: 'VIT College', seatsRequested: 1, status: 'ACCEPTED', fareAmount: 50,
   } });
   await prisma.ride.update({ where: { id: rides[0].id }, data: { availableSeats: 0 } });
   await prisma.review.create({ data: { id: id('review', 'seed'), rideId: rides[0].id, reviewerId: users[0].id, revieweeId: users[2].id, rating: 5, comment: 'Great commute.' } });

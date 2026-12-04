@@ -4,6 +4,12 @@ const { RoutingError } = require('../services/osrmService');
 const { rankRides } = require('../services/ncfService');
 const { withoutVerificationOtp } = require('../utils/bookingPrivacy');
 const { canTransitionRideStatus } = require('../utils/rideLifecycle');
+const {
+  LIVE_LOCATION_MAX_AGE_MS,
+  canRequestArrivalConfirmation,
+  isLiveLocationFresh,
+  isValidCoordinatePair,
+} = require('../services/rideArrivalService');
 
 const routeInclude = {
   corridor: {
@@ -235,7 +241,12 @@ const createRide = async (req, res, next) => {
       // Serialize ride offers per biker so simultaneous submissions cannot
       // both pass the overlap check.
       const lockKey = `ride-offer:${req.user.id}`;
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      await tx.$queryRaw`
+        WITH advisory_lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+        )
+        SELECT 1 FROM advisory_lock
+      `;
 
       const nearbyRide = await tx.ride.findFirst({
         where: {
@@ -554,6 +565,156 @@ const getMyOfferedRides = async (req, res, next) => {
   }
 };
 
+const updateRideLiveLocation = async (req, res, next) => {
+  try {
+    const hasCoordinate = (value) =>
+      typeof value === 'number' ||
+      (typeof value === 'string' && value.trim().length > 0);
+    if (!hasCoordinate(req.body.latitude) || !hasCoordinate(req.body.longitude)) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid latitude and longitude are required.',
+      });
+    }
+
+    const latitude = Number(req.body.latitude);
+    const longitude = Number(req.body.longitude);
+    const accuracy =
+      req.body.accuracy == null ? null : Number(req.body.accuracy);
+    const capturedAt =
+      req.body.capturedAt == null
+        ? new Date()
+        : new Date(req.body.capturedAt);
+    const now = new Date();
+
+    if (!isValidCoordinatePair(latitude, longitude)) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid latitude and longitude are required.',
+      });
+    }
+
+    if (
+      (accuracy != null &&
+        (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 10000)) ||
+      Number.isNaN(capturedAt.getTime()) ||
+      now.getTime() - capturedAt.getTime() > LIVE_LOCATION_MAX_AGE_MS ||
+      capturedAt.getTime() - now.getTime() > 30 * 1000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'The location sample is invalid or too old to share.',
+      });
+    }
+
+    const ride = await prisma.ride.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, driverId: true, status: true },
+    });
+
+    if (!ride) {
+      return res.status(404).json({
+        success: false,
+        message: 'Ride not found',
+      });
+    }
+
+    if (ride.driverId !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only this ride’s driver can share its location.',
+      });
+    }
+
+    if (ride.status !== 'ONGOING') {
+      return res.status(409).json({
+        success: false,
+        message: 'Location sharing is only available during an ongoing ride.',
+      });
+    }
+
+    const location = await prisma.rideLiveLocation.upsert({
+      where: { rideId: ride.id },
+      create: {
+        rideId: ride.id,
+        latitude,
+        longitude,
+        accuracy,
+        capturedAt,
+      },
+      update: { latitude, longitude, accuracy, capturedAt },
+      select: {
+        latitude: true,
+        longitude: true,
+        accuracy: true,
+        capturedAt: true,
+      },
+    });
+
+    res.json({ success: true, data: location });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getRideLiveLocation = async (req, res, next) => {
+  try {
+    const ride = await prisma.ride.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, driverId: true, status: true },
+    });
+
+    if (!ride) {
+      return res.status(404).json({
+        success: false,
+        message: 'Ride not found',
+      });
+    }
+
+    if (ride.driverId !== req.user.id) {
+      const passengerBooking = await prisma.booking.findFirst({
+        where: {
+          rideId: ride.id,
+          passengerId: req.user.id,
+          status: 'ACCEPTED',
+        },
+        select: { id: true },
+      });
+
+      if (!passengerBooking) {
+        return res.status(403).json({
+          success: false,
+          message: 'Only this ride’s driver and accepted passengers can view its location.',
+        });
+      }
+    }
+
+    if (ride.status !== 'ONGOING') {
+      return res.status(409).json({
+        success: false,
+        message: 'Live location is only available during an ongoing ride.',
+      });
+    }
+
+    const location = await prisma.rideLiveLocation.findUnique({
+      where: { rideId: ride.id },
+      select: {
+        latitude: true,
+        longitude: true,
+        accuracy: true,
+        capturedAt: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: isLiveLocationFresh(location) ? location : null,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc    Update ride status (ONGOING, COMPLETED, CANCELLED)
 // @route   PATCH /api/rides/:id/status
 // @access  Private
@@ -596,6 +757,19 @@ const updateRideStatus = async (req, res, next) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      if (status === 'COMPLETED') {
+        const unconfirmedBookings = await tx.booking.count({
+          where: { rideId: ride.id, status: 'ACCEPTED' },
+        });
+        if (unconfirmedBookings > 0) {
+          const error = new Error(
+            'Every accepted passenger must confirm arrival before you can complete this ride.',
+          );
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+
       const updated = await tx.ride.updateMany({
         where: { id: req.params.id, status: ride.status },
         data: { status },
@@ -608,13 +782,19 @@ const updateRideStatus = async (req, res, next) => {
 
       if (status === 'COMPLETED') {
         await tx.booking.updateMany({
-          where: { rideId: ride.id, status: 'ACCEPTED' },
-          data: { status: 'COMPLETED' },
+          where: { rideId: ride.id, status: 'PENDING' },
+          data: { status: 'CANCELLED' },
         });
       } else if (status === 'CANCELLED') {
         await tx.booking.updateMany({
           where: { rideId: ride.id, status: { in: ['PENDING', 'ACCEPTED'] } },
           data: { status: 'CANCELLED' },
+        });
+      }
+
+      if (status === 'COMPLETED' || status === 'CANCELLED') {
+        await tx.rideLiveLocation.deleteMany({
+          where: { rideId: ride.id },
         });
       }
 
@@ -679,6 +859,9 @@ const cancelRide = async (req, res, next) => {
         where: { rideId: ride.id, status: { in: ['PENDING', 'ACCEPTED'] } },
         data: { status: 'CANCELLED' },
       });
+      await tx.rideLiveLocation.deleteMany({
+        where: { rideId: ride.id },
+      });
 
       return tx.ride.findUnique({ where: { id: req.params.id } });
     });
@@ -701,6 +884,8 @@ module.exports = {
   searchRides,
   getRideById,
   getMyOfferedRides,
+  updateRideLiveLocation,
+  getRideLiveLocation,
   updateRideStatus,
   cancelRide,
 };

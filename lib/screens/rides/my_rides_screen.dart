@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../components/components.dart';
 import '../../models/booking_model.dart';
+import '../../models/ride_live_location.dart';
 import '../../models/ride_model.dart';
 import '../../services/booking_service.dart';
 import '../../services/ride_service.dart';
@@ -11,6 +15,7 @@ import '../find_rides_screen.dart';
 import '../offer_ride_screen.dart';
 import '../reviews/post_ride_review_screen.dart';
 import 'driver_request_queue_screen.dart';
+import 'live_ride_tracking_card.dart';
 
 enum RideFilter { all, active, past }
 
@@ -25,7 +30,7 @@ class MyRidesScreen extends StatefulWidget {
 }
 
 class _MyRidesScreenState extends State<MyRidesScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late TabController _tabController;
   RideFilter _selectedFilter = RideFilter.all;
 
@@ -36,10 +41,21 @@ class _MyRidesScreenState extends State<MyRidesScreen>
 
   List<RideModel> _driverRides = [];
   List<BookingModel> _passengerBookings = [];
+  StreamSubscription<Position>? _driverLocationSubscription;
+  Timer? _driverRideRefreshTimer;
+  Timer? _passengerTrackingTimer;
+  final Map<String, RideLiveLocation> _passengerLiveLocations = {};
+  final Map<String, String> _passengerLocationErrors = {};
+  String? _driverTrackingRideId;
+  String? _driverLocationError;
+  bool _driverTrackingSetup = false;
+  bool _refreshingPassengerTracking = false;
+  bool _appIsResumed = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(
       length: 2,
       vsync: this,
@@ -50,8 +66,25 @@ class _MyRidesScreenState extends State<MyRidesScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_driverLocationSubscription?.cancel());
+    _driverRideRefreshTimer?.cancel();
+    _passengerTrackingTimer?.cancel();
     _tabController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appIsResumed = state == AppLifecycleState.resumed;
+    if (_appIsResumed) {
+      unawaited(_syncDriverLocationSharing());
+      _syncPassengerTracking();
+    } else {
+      unawaited(_stopDriverLocationSharing());
+      _passengerTrackingTimer?.cancel();
+      _passengerTrackingTimer = null;
+    }
   }
 
   Future<void> _loadAllData() async {
@@ -82,6 +115,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
         setState(() {
           _loadingDriverRides = false;
         });
+        unawaited(_syncDriverLocationSharing());
       }
     }
   }
@@ -98,6 +132,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
         setState(() {
           _passengerBookings = bookings;
         });
+        _syncPassengerTracking();
       }
     } catch (e) {
       if (mounted) {
@@ -110,6 +145,282 @@ class _MyRidesScreenState extends State<MyRidesScreen>
         setState(() {
           _loadingPassengerBookings = false;
         });
+      }
+    }
+  }
+
+  Future<void> _syncDriverLocationSharing() async {
+    if (!mounted || !_appIsResumed) {
+      await _stopDriverLocationSharing();
+      return;
+    }
+
+    RideModel? ongoingRide;
+    for (final ride in _driverRides) {
+      if (ride.status == 'ONGOING') {
+        ongoingRide = ride;
+        break;
+      }
+    }
+    final activeRide = ongoingRide;
+    if (activeRide == null) {
+      _driverRideRefreshTimer?.cancel();
+      _driverRideRefreshTimer = null;
+      await _stopDriverLocationSharing();
+      if (mounted && _driverLocationError != null) {
+        setState(() => _driverLocationError = null);
+      }
+      return;
+    }
+
+    _driverRideRefreshTimer ??= Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => unawaited(_fetchDriverRides()),
+    );
+
+    if (_driverTrackingRideId == activeRide.id &&
+        (_driverLocationSubscription != null || _driverTrackingSetup)) {
+      return;
+    }
+
+    await _stopDriverLocationSharing();
+    _driverTrackingRideId = activeRide.id;
+    _driverTrackingSetup = true;
+    if (mounted) setState(() => _driverLocationError = null);
+
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw Exception('Turn on device location to share the live trip.');
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw Exception(
+          'Allow location access while using the app to share the live trip.',
+        );
+      }
+      if (!mounted ||
+          !_appIsResumed ||
+          _driverTrackingRideId != activeRide.id) {
+        return;
+      }
+
+      _driverLocationSubscription =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 10,
+            ),
+          ).listen(
+            (position) =>
+                unawaited(_publishDriverLocation(activeRide.id, position)),
+            onError: (Object error) {
+              if (mounted) {
+                setState(() => _driverLocationError = error.toString());
+              }
+            },
+          );
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      await _publishDriverLocation(activeRide.id, position);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _driverLocationError = error.toString().replaceFirst(
+            'Exception: ',
+            '',
+          );
+        });
+      }
+    } finally {
+      _driverTrackingSetup = false;
+    }
+  }
+
+  Future<void> _stopDriverLocationSharing() async {
+    await _driverLocationSubscription?.cancel();
+    _driverLocationSubscription = null;
+    _driverTrackingRideId = null;
+    _driverTrackingSetup = false;
+  }
+
+  Future<void> _publishDriverLocation(String rideId, Position position) async {
+    if (!mounted || !_appIsResumed || _driverTrackingRideId != rideId) return;
+
+    try {
+      await RideService.updateLiveLocation(
+        rideId: rideId,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        accuracy: position.accuracy,
+        capturedAt: position.timestamp,
+      );
+      if (mounted && _driverLocationError != null) {
+        setState(() => _driverLocationError = null);
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _driverLocationError = error.toString());
+      }
+    }
+  }
+
+  void _syncPassengerTracking() {
+    final hasActiveBooking = _passengerBookings.any(
+      (booking) =>
+          booking.status == 'ACCEPTED' && booking.ride?.status == 'ONGOING',
+    );
+    if (!_appIsResumed || !hasActiveBooking) {
+      _passengerTrackingTimer?.cancel();
+      _passengerTrackingTimer = null;
+      return;
+    }
+
+    if (_passengerTrackingTimer == null) {
+      unawaited(_refreshPassengerTracking());
+      _passengerTrackingTimer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => unawaited(_refreshPassengerTracking()),
+      );
+    }
+  }
+
+  Future<void> _refreshPassengerTracking() async {
+    if (!mounted || !_appIsResumed || _refreshingPassengerTracking) return;
+    _refreshingPassengerTracking = true;
+
+    try {
+      final bookings = await BookingService.listUserBookings();
+      final activeRideIds = bookings
+          .where(
+            (booking) =>
+                booking.status == 'ACCEPTED' &&
+                booking.ride?.status == 'ONGOING',
+          )
+          .map((booking) => booking.rideId)
+          .toSet();
+      final locations = <String, RideLiveLocation>{};
+      final errors = <String, String>{};
+
+      await Future.wait(
+        activeRideIds.map((rideId) async {
+          try {
+            final location = await RideService.getLiveLocation(rideId);
+            if (location != null) locations[rideId] = location;
+          } catch (error) {
+            errors[rideId] = error.toString();
+          }
+        }),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _passengerBookings = bookings;
+        _passengerLiveLocations
+          ..clear()
+          ..addAll(locations);
+        _passengerLocationErrors
+          ..clear()
+          ..addAll(errors);
+      });
+      _syncPassengerTracking();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          for (final booking in _passengerBookings.where(
+            (booking) =>
+                booking.status == 'ACCEPTED' &&
+                booking.ride?.status == 'ONGOING',
+          )) {
+            _passengerLocationErrors[booking.rideId] = error.toString();
+          }
+        });
+      }
+    } finally {
+      _refreshingPassengerTracking = false;
+    }
+  }
+
+  Future<void> _requestArrivalConfirmation(
+    BookingModel booking,
+    VoidCallback onRequested,
+  ) async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw Exception(
+          'Turn on device location before requesting arrival confirmation.',
+        );
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw Exception(
+          'Location access is required to request arrival confirmation.',
+        );
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      await RideService.updateLiveLocation(
+        rideId: booking.rideId,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        accuracy: position.accuracy,
+        capturedAt: position.timestamp,
+      );
+      await BookingService.requestArrivalConfirmation(booking.id);
+      onRequested();
+      unawaited(_fetchDriverRides());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Arrival confirmation requested.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not request arrival confirmation: $error'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmPassengerArrival(BookingModel booking) async {
+    try {
+      await BookingService.confirmArrival(booking.id);
+      await _fetchPassengerBookings();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Arrival confirmed. Thank you!')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not confirm arrival: $error'),
+            backgroundColor: AppColors.error,
+          ),
+        );
       }
     }
   }
@@ -349,6 +660,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
   }
 
   void _showPassengerRequestsSheet(RideModel ride) {
+    final arrivalRequestsSent = <String>{};
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -427,6 +739,16 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                           booking,
                           setSheetState,
                           rideCompleted: ride.status == 'COMPLETED',
+                          rideOngoing: ride.status == 'ONGOING',
+                          arrivalRequestSent: arrivalRequestsSent.contains(
+                            booking.id,
+                          ),
+                          onRequestArrival: () =>
+                              _requestArrivalConfirmation(booking, () {
+                                setSheetState(
+                                  () => arrivalRequestsSent.add(booking.id),
+                                );
+                              }),
                         );
                       },
                     ),
@@ -443,13 +765,13 @@ class _MyRidesScreenState extends State<MyRidesScreen>
     BookingModel booking,
     StateSetter setSheetState, {
     required bool rideCompleted,
+    required bool rideOngoing,
+    required bool arrivalRequestSent,
+    required VoidCallback onRequestArrival,
   }) {
     final passenger = booking.passenger;
     final isPending = booking.status == 'PENDING';
     final isAccepted = booking.status == 'ACCEPTED';
-    final isCompleted =
-        booking.status == 'COMPLETED' ||
-        (booking.status == 'ACCEPTED' && rideCompleted);
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -580,26 +902,24 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              if (isAccepted && booking.verificationOtp.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryFixed,
-                    borderRadius: AppSpacing.radiusSm,
-                  ),
-                  child: Text(
-                    'OTP: ${booking.verificationOtp}',
-                    style: AppTypography.caption.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.primary,
-                    ),
-                  ),
-                ),
             ],
           ),
+          if (isAccepted && rideOngoing) ...[
+            const SizedBox(height: AppSpacing.sm),
+            if (booking.passengerArrivalConfirmedAt != null)
+              const Text('Passenger confirmed arrival.')
+            else if (booking.arrivalRequestedAt != null || arrivalRequestSent)
+              const Text('Waiting for the passenger to confirm arrival.')
+            else
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.location_on_outlined),
+                  onPressed: onRequestArrival,
+                  label: const Text('Request arrival confirmation'),
+                ),
+              ),
+          ],
           if (isPending) ...[
             const SizedBox(height: AppSpacing.sm),
             Row(
@@ -642,7 +962,9 @@ class _MyRidesScreenState extends State<MyRidesScreen>
               ],
             ),
           ],
-          if (isCompleted && passenger != null) ...[
+          if (rideCompleted &&
+              booking.status == 'COMPLETED' &&
+              passenger != null) ...[
             const SizedBox(height: AppSpacing.sm),
             SizedBox(
               width: double.infinity,
@@ -915,6 +1237,9 @@ class _MyRidesScreenState extends State<MyRidesScreen>
     final isScheduled = ride.status == 'SCHEDULED';
     final isOngoing = ride.status == 'ONGOING';
     final isTerminal = ride.status == 'COMPLETED' || ride.status == 'CANCELLED';
+    final unconfirmedPassengerCount = ride.bookings
+        .where((booking) => booking.status == 'ACCEPTED')
+        .length;
 
     return AppCard(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -1014,6 +1339,38 @@ class _MyRidesScreenState extends State<MyRidesScreen>
           ),
 
           const SizedBox(height: AppSpacing.md),
+
+          if (isOngoing) ...[
+            Row(
+              children: [
+                Icon(
+                  _driverTrackingRideId == ride.id &&
+                          _driverLocationError == null
+                      ? Icons.my_location
+                      : Icons.location_disabled,
+                  size: 16,
+                  color: _driverLocationError == null
+                      ? AppColors.secondary
+                      : AppColors.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _driverLocationError ??
+                        (_driverTrackingRideId == ride.id
+                            ? 'Sharing live location while the app is open.'
+                            : 'Starting live location sharing…'),
+                    style: AppTypography.caption.copyWith(
+                      color: _driverLocationError == null
+                          ? AppColors.onSurfaceVariant
+                          : AppColors.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
 
           // Seat Capacity & Passenger Requests Indicator
           Container(
@@ -1141,8 +1498,15 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                           borderRadius: AppSpacing.radiusMd,
                         ),
                       ),
-                      onPressed: () => _updateRideStatus(ride, 'COMPLETED'),
-                      label: const Text('Complete Ride'),
+                      onPressed: unconfirmedPassengerCount == 0
+                          ? () => _updateRideStatus(ride, 'COMPLETED')
+                          : null,
+                      label: Text(
+                        unconfirmedPassengerCount == 0
+                            ? 'Complete Ride'
+                            : 'Waiting for $unconfirmedPassengerCount passenger '
+                                  'confirmation${unconfirmedPassengerCount == 1 ? '' : 's'}',
+                      ),
                     ),
                   ),
                 ],
@@ -1244,9 +1608,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
     final driver = ride?.driver;
     final isAccepted = booking.status == 'ACCEPTED';
     final isPending = booking.status == 'PENDING';
-    final isCompleted =
-        booking.status == 'COMPLETED' ||
-        (booking.status == 'ACCEPTED' && ride?.status == 'COMPLETED');
+    final rideIsCompleted = ride?.status == 'COMPLETED';
 
     return AppCard(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -1414,71 +1776,35 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                 ),
               ],
             ),
+            if (isAccepted && ride.status == 'ONGOING') ...[
+              const SizedBox(height: AppSpacing.md),
+              LiveRideTrackingCard(
+                location: _passengerLiveLocations[ride.id],
+                error: _passengerLocationErrors[ride.id],
+              ),
+            ],
           ],
 
-          // Secure OTP Verification Card (When Accepted)
-          if (isAccepted && booking.verificationOtp.isNotEmpty) ...[
+          if (isAccepted && booking.arrivalRequestedAt != null) ...[
             const SizedBox(height: AppSpacing.md),
-            Container(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              decoration: BoxDecoration(
-                color: AppColors.primaryContainer.withValues(alpha: 0.15),
-                borderRadius: AppSpacing.radiusMd,
-                border: Border.all(
-                  color: AppColors.primary.withValues(alpha: 0.3),
-                ),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                icon: const Icon(Icons.check_circle_outline),
+                onPressed: () => _confirmPassengerArrival(booking),
+                label: const Text('Confirm I arrived with the driver'),
               ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: const BoxDecoration(
-                      color: AppColors.primary,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.key_rounded,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'BOARDING VERIFICATION OTP',
-                          style: AppTypography.caption.copyWith(
-                            letterSpacing: 0.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                        Text(
-                          booking.verificationOtp,
-                          style: AppTypography.headlineSm.copyWith(
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 4,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                        Text(
-                          'Share with driver when boarding',
-                          style: AppTypography.caption.copyWith(
-                            color: AppColors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+            ),
+          ],
+          if (booking.passengerArrivalConfirmedAt != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            const Text(
+              'You confirmed arrival. The driver can now complete the ride.',
             ),
           ],
 
           // Passenger Actions
-          if (isPending || isAccepted) ...[
+          if (isPending || (isAccepted && ride?.status != 'ONGOING')) ...[
             const SizedBox(height: AppSpacing.md),
             SizedBox(
               width: double.infinity,
@@ -1494,7 +1820,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                 child: const Text('Cancel Booking'),
               ),
             ),
-          ] else if (isCompleted) ...[
+          ] else if (rideIsCompleted) ...[
             const SizedBox(height: AppSpacing.md),
             SizedBox(
               width: double.infinity,

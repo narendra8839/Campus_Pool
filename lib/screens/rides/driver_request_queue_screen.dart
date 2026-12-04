@@ -1,3 +1,4 @@
+import 'package:geolocator/geolocator.dart';
 import 'package:flutter/material.dart';
 import '../../components/components.dart';
 import '../../models/booking_model.dart';
@@ -775,148 +776,53 @@ class _DriverRequestQueueScreenState extends State<DriverRequestQueueScreen>
     );
   }
 
-  // ── OTP Boarding Verification Modal ───────────────────────────────────────
-  Future<void> _showOtpVerificationModal(BookingModel booking) async {
-    final otpController = TextEditingController();
-    bool isVerifying = false;
-    String? otpError;
+  Future<void> _requestArrivalConfirmation(BookingModel booking) async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw Exception(
+          'Turn on device location before requesting arrival confirmation.',
+        );
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw Exception(
+          'Location access is required to request arrival confirmation.',
+        );
+      }
 
-    await showDialog(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: AppSpacing.radiusLg),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryContainer,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.pin_rounded,
-                  color: AppColors.onPrimary,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              const Expanded(
-                child: Text(
-                  'Verify Passenger OTP',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Ask ${booking.passenger?.name ?? 'the passenger'} for their 4-digit verification code before boarding.',
-                style: AppTypography.bodySm.copyWith(
-                  color: AppColors.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: otpController,
-                keyboardType: TextInputType.number,
-                maxLength: 4,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 12,
-                  color: AppColors.primary,
-                ),
-                decoration: InputDecoration(
-                  counterText: '',
-                  hintText: '••••',
-                  errorText: otpError,
-                  filled: true,
-                  fillColor: AppColors.surfaceContainerLow,
-                  border: OutlineInputBorder(
-                    borderRadius: AppSpacing.radiusMd,
-                    borderSide: const BorderSide(
-                      color: AppColors.primary,
-                      width: 2,
-                    ),
-                  ),
-                ),
-                onChanged: (_) {
-                  if (otpError != null) setModalState(() => otpError = null);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: AppSpacing.radiusMd,
-                ),
-              ),
-              onPressed: isVerifying
-                  ? null
-                  : () async {
-                      final inputOtp = otpController.text.trim();
-                      if (inputOtp.length < 4) {
-                        setModalState(
-                          () => otpError = 'Please enter full 4-digit OTP',
-                        );
-                        return;
-                      }
-
-                      setModalState(() => isVerifying = true);
-                      final navigator = Navigator.of(dialogContext);
-                      final messenger = ScaffoldMessenger.of(context);
-
-                      try {
-                        await BookingService.verifyBookingOtp(
-                          booking.id,
-                          inputOtp,
-                        );
-                        if (!mounted) return;
-                        navigator.pop();
-                        messenger.showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              '✅ Passenger verified! Boarding confirmed.',
-                            ),
-                            backgroundColor: AppColors.secondary,
-                          ),
-                        );
-                        _loadQueueData();
-                      } catch (e) {
-                        setModalState(() {
-                          isVerifying = false;
-                          otpError = e.toString();
-                        });
-                      }
-                    },
-              child: isVerifying
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                      ),
-                    )
-                  : const Text('Verify Boarding'),
-            ),
-          ],
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
         ),
-      ),
-    );
+      );
+      await RideService.updateLiveLocation(
+        rideId: booking.rideId,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        accuracy: position.accuracy,
+        capturedAt: position.timestamp,
+      );
+      await BookingService.requestArrivalConfirmation(booking.id);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Arrival confirmation requested.')),
+      );
+      _loadQueueData();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not request arrival confirmation: $error'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
   }
 
   // ── Build Main UI ─────────────────────────────────────────────────────────
@@ -1467,21 +1373,32 @@ class _DriverRequestQueueScreenState extends State<DriverRequestQueueScreen>
             const SizedBox(height: AppSpacing.md),
             Row(
               children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.pin_rounded, size: 18),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: AppSpacing.radiusMd,
+                if (booking.arrivalRequestedAt != null)
+                  const Expanded(
+                    child: Text('Waiting for passenger arrival confirmation.'),
+                  )
+                else if (booking.ride?.status == 'ONGOING')
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.location_on_outlined, size: 18),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: AppSpacing.radiusMd,
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
                       ),
-                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      onPressed: () => _requestArrivalConfirmation(booking),
+                      label: const Text('Request arrival confirmation'),
                     ),
-                    onPressed: () => _showOtpVerificationModal(booking),
-                    label: const Text('Verify Boarding OTP'),
+                  )
+                else
+                  const Expanded(
+                    child: Text(
+                      'Start the ride before requesting arrival confirmation.',
+                    ),
                   ),
-                ),
                 if (passenger?.phone.isNotEmpty ?? false) ...[
                   const SizedBox(width: AppSpacing.sm),
                   Container(

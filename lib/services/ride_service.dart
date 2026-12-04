@@ -1,5 +1,6 @@
 import '../models/ride_model.dart';
 import '../models/booking_model.dart';
+import '../models/ride_live_location.dart';
 import '../models/review_model.dart';
 import 'api_service.dart';
 
@@ -81,6 +82,41 @@ class RideService {
     } else {
       throw Exception('Unexpected response format');
     }
+  }
+
+  static Future<void> updateLiveLocation({
+    required String rideId,
+    required double latitude,
+    required double longitude,
+    required DateTime capturedAt,
+    double? accuracy,
+  }) async {
+    await ApiService.put(
+      '/rides/$rideId/live-location',
+      body: {
+        'latitude': latitude,
+        'longitude': longitude,
+        'capturedAt': capturedAt.toUtc().toIso8601String(),
+        if (accuracy != null) 'accuracy': accuracy,
+      },
+      requiresAuth: true,
+    );
+  }
+
+  static Future<RideLiveLocation?> getLiveLocation(String rideId) async {
+    final response = await ApiService.get(
+      '/rides/$rideId/live-location',
+      requiresAuth: true,
+    );
+
+    if (response is Map<String, dynamic> && response.containsKey('data')) {
+      final data = response['data'];
+      if (data == null) return null;
+      if (data is Map<String, dynamic>) {
+        return RideLiveLocation.fromJson(data);
+      }
+    }
+    throw Exception('Unexpected live location response format');
   }
 
   /// Cancel a ride

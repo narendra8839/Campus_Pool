@@ -468,3 +468,19 @@ Create-listing and join-request bodies:
 ## 🧪 Health & Diagnostics
 - **Health Check**: `GET http://localhost:5000/health`
 - **API Overview**: `GET http://localhost:5000/api`
+| `PUT` | `/api/rides/:id/live-location` | Update the driver's location during an ongoing ride | Yes (Driver) |
+| `GET` | `/api/rides/:id/live-location` | Read live location for the driver and accepted passengers | Yes |
+| `POST` | `/api/bookings/:id/request-arrival-confirmation` | Request passenger confirmation near their drop-off | Yes (Driver) |
+| `POST` | `/api/bookings/:id/confirm-arrival` | Confirm arrival and complete the passenger booking | Yes (Passenger) |
+
+During an ongoing ride, the driver app shares foreground location while the app is
+open. `PUT /api/rides/:id/live-location` updates the current location, and
+`GET /api/rides/:id/live-location` is available only to the driver and accepted
+passengers. The driver can request arrival confirmation only when a recent
+location is within 300 metres of that booking's drop-off. The passenger must
+confirm in the app before the booking is marked complete; the driver cannot
+complete a ride while any accepted booking remains unconfirmed. Live locations
+are deleted when the ride is completed or cancelled. Location is not tracked
+while the app is in the background. Passengers need to keep My Rides open to
+see location updates and arrival requests; these are refreshed by polling, not
+push notifications.

@@ -22,7 +22,8 @@ class BookingService {
         'pickupName': pickupName,
         'dropName': dropName,
         'seatsRequested': seatsRequested,
-        if (passengerNote != null && passengerNote.isNotEmpty) 'passengerNote': passengerNote,
+        if (passengerNote != null && passengerNote.isNotEmpty)
+          'passengerNote': passengerNote,
         'pickupLat': pickupLat,
         'pickupLng': pickupLng,
         'dropLat': dropLat,
@@ -30,7 +31,8 @@ class BookingService {
       },
     );
 
-    if (response is Map<String, dynamic> && response['data'] is Map<String, dynamic>) {
+    if (response is Map<String, dynamic> &&
+        response['data'] is Map<String, dynamic>) {
       return BookingModel.fromJson(response['data'] as Map<String, dynamic>);
     } else {
       throw Exception('Unexpected response format');
@@ -46,9 +48,13 @@ class BookingService {
 
     if (response is Map<String, dynamic> && response['data'] is List) {
       final List<dynamic> data = response['data'];
-      return data.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return data
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else if (response is List) {
-      return response.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return response
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else {
       throw Exception('Unexpected response format');
     }
@@ -74,9 +80,13 @@ class BookingService {
 
     if (response is Map<String, dynamic> && response['data'] is List) {
       final List<dynamic> data = response['data'];
-      return data.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return data
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else if (response is List) {
-      return response.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return response
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else {
       throw Exception('Unexpected response format');
     }
@@ -91,9 +101,13 @@ class BookingService {
 
     if (response is Map<String, dynamic> && response['data'] is List) {
       final List<dynamic> data = response['data'];
-      return data.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return data
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else if (response is List) {
-      return response.map((json) => BookingModel.fromJson(json as Map<String, dynamic>)).toList();
+      return response
+          .map((json) => BookingModel.fromJson(json as Map<String, dynamic>))
+          .toList();
     } else {
       throw Exception('Unexpected response format');
     }
@@ -115,22 +129,42 @@ class BookingService {
       requiresAuth: true,
     );
 
-    if (responseData is Map<String, dynamic> && responseData['data'] is Map<String, dynamic>) {
-      return BookingModel.fromJson(responseData['data'] as Map<String, dynamic>);
+    if (responseData is Map<String, dynamic> &&
+        responseData['data'] is Map<String, dynamic>) {
+      return BookingModel.fromJson(
+        responseData['data'] as Map<String, dynamic>,
+      );
     } else {
       throw Exception('Unexpected response format');
     }
   }
 
-  /// Verify passenger boarding OTP
-  static Future<dynamic> verifyBookingOtp(String bookingId, String otp) async {
+  static Future<BookingModel> requestArrivalConfirmation(
+    String bookingId,
+  ) async {
     final response = await ApiService.post(
-      '/bookings/$bookingId/verify-otp',
-      body: {'otp': otp},
+      '/bookings/$bookingId/request-arrival-confirmation',
       requiresAuth: true,
     );
 
-    return response;
+    if (response is Map<String, dynamic> &&
+        response['data'] is Map<String, dynamic>) {
+      return BookingModel.fromJson(response['data'] as Map<String, dynamic>);
+    }
+    throw Exception('Unexpected arrival request response format');
+  }
+
+  static Future<BookingModel> confirmArrival(String bookingId) async {
+    final response = await ApiService.post(
+      '/bookings/$bookingId/confirm-arrival',
+      requiresAuth: true,
+    );
+
+    if (response is Map<String, dynamic> &&
+        response['data'] is Map<String, dynamic>) {
+      return BookingModel.fromJson(response['data'] as Map<String, dynamic>);
+    }
+    throw Exception('Unexpected arrival confirmation response format');
   }
 
   /// Cancel a booking (passenger or driver)
@@ -140,7 +174,8 @@ class BookingService {
       requiresAuth: true,
     );
 
-    if (response is Map<String, dynamic> && response['data'] is Map<String, dynamic>) {
+    if (response is Map<String, dynamic> &&
+        response['data'] is Map<String, dynamic>) {
       return BookingModel.fromJson(response['data'] as Map<String, dynamic>);
     } else {
       throw Exception('Unexpected response format');

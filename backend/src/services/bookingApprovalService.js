@@ -84,6 +84,20 @@ async function rejectBooking(tx, booking, driverResponseNote) {
 }
 
 async function cancelBooking(tx, booking) {
+  const ride =
+    booking.status === 'ACCEPTED'
+      ? await tx.ride.findUnique({
+          where: { id: booking.rideId },
+          select: { totalSeats: true, status: true },
+        })
+      : null;
+
+  if (ride?.status === 'ONGOING') {
+    throw new BookingConflictError(
+      'An accepted passenger booking cannot be cancelled during an ongoing ride; confirm arrival instead.',
+    );
+  }
+
   const cancellation = await tx.booking.updateMany({
     where: { id: booking.id, status: booking.status },
     data: { status: 'CANCELLED' },
@@ -96,11 +110,6 @@ async function cancelBooking(tx, booking) {
   }
 
   if (booking.status === 'ACCEPTED') {
-    const ride = await tx.ride.findUnique({
-      where: { id: booking.rideId },
-      select: { totalSeats: true },
-    });
-
     const restoration = ride
       ? await tx.ride.updateMany({
           where: {
