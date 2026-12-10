@@ -1,5 +1,6 @@
 const prisma = require('../config/prisma');
 const { priceRide } = require('../services/ridePricingService');
+const { findActiveRide } = require('../services/rideOfferService');
 const { RoutingError } = require('../services/osrmService');
 const { rankRides } = require('../services/ncfService');
 const { withoutVerificationOtp } = require('../utils/bookingPrivacy');
@@ -22,8 +23,6 @@ const routeInclude = {
 };
 
 const RIDE_GENDER_PREFERENCES = new Set(['any', 'male', 'female', 'other']);
-// Treat two offers less than 90 minutes apart as potentially overlapping.
-const RIDE_DEPARTURE_BUFFER_MS = 90 * 60 * 1000;
 
 // @desc    Create / Offer a new ride
 // @route   POST /api/rides
@@ -248,24 +247,9 @@ const createRide = async (req, res, next) => {
         SELECT 1 FROM advisory_lock
       `;
 
-      const nearbyRide = await tx.ride.findFirst({
-        where: {
-          driverId: req.user.id,
-          OR: [
-            { status: 'ONGOING' },
-            {
-              status: 'SCHEDULED',
-              departureTime: {
-                gte: new Date(depDate.getTime() - RIDE_DEPARTURE_BUFFER_MS),
-                lte: new Date(depDate.getTime() + RIDE_DEPARTURE_BUFFER_MS),
-              },
-            },
-          ],
-        },
-        select: { id: true, departureTime: true, status: true },
-      });
+      const activeRide = await findActiveRide(tx, req.user.id);
 
-      if (nearbyRide) return null;
+      if (activeRide) return null;
 
       return tx.ride.create({
       data: {
@@ -313,7 +297,7 @@ const createRide = async (req, res, next) => {
     if (!ride) {
       return res.status(409).json({
         success: false,
-        message: 'You already have an ongoing ride or another ride scheduled within 90 minutes.',
+        message: 'You already have an active ride. Complete or cancel it before offering another ride.',
       });
     }
 
