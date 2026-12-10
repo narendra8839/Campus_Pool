@@ -9,7 +9,9 @@ const {
   cancelBooking: cancelBookingTransaction,
   respondToBooking: transitionBooking,
 } = require('../services/bookingApprovalService');
-const { withoutVerificationOtp } = require('../utils/bookingPrivacy');
+const {
+  withoutPrivateContactForUnacceptedBooking,
+} = require('../utils/bookingPrivacy');
 const { canRequestArrivalConfirmation } = require('../services/rideArrivalService');
 const RIDE_GENDER_PREFERENCES = new Set(['any', 'male', 'female', 'other']);
 
@@ -187,7 +189,7 @@ const createBooking = async (req, res, next) => {
     res.status(201).json({
       success: true,
       message: 'Lift request sent successfully to the driver',
-      data: withoutVerificationOtp(booking),
+      data: withoutPrivateContactForUnacceptedBooking(booking),
     });
   } catch (error) {
     next(error);
@@ -242,7 +244,7 @@ const respondToBooking = async (req, res, next) => {
     res.json({
       success: true,
       message: `Booking request ${status.toLowerCase()} successfully`,
-      data: withoutVerificationOtp(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
     });
   } catch (error) {
     if (error instanceof BookingConflictError) {
@@ -296,7 +298,7 @@ const cancelBooking = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Booking cancelled successfully',
-      data: withoutVerificationOtp(cancelledBooking),
+      data: withoutPrivateContactForUnacceptedBooking(cancelledBooking),
     });
   } catch (error) {
     if (error instanceof BookingConflictError) {
@@ -344,7 +346,7 @@ const getMyBookings = async (req, res, next) => {
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings.map(withoutVerificationOtp),
+      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
     });
   } catch (error) {
     next(error);
@@ -399,7 +401,7 @@ const getRideBookings = async (req, res, next) => {
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings.map(withoutVerificationOtp),
+      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
     });
   } catch (error) {
     next(error);
@@ -444,7 +446,7 @@ const getDriverBookings = async (req, res, next) => {
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings.map(withoutVerificationOtp),
+      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
     });
   } catch (error) {
     next(error);
@@ -483,7 +485,7 @@ const requestBookingArrivalConfirmation = async (req, res, next) => {
       return res.json({
         success: true,
         message: 'Arrival confirmation has already been requested.',
-        data: withoutVerificationOtp(booking),
+        data: withoutPrivateContactForUnacceptedBooking(booking),
       });
     }
 
@@ -527,7 +529,7 @@ const requestBookingArrivalConfirmation = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Arrival confirmation requested from the passenger.',
-      data: withoutVerificationOtp(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
     });
   } catch (error) {
     next(error);
@@ -562,7 +564,7 @@ const confirmBookingArrival = async (req, res, next) => {
       return res.json({
         success: true,
         message: 'Arrival was already confirmed.',
-        data: withoutVerificationOtp(booking),
+        data: withoutPrivateContactForUnacceptedBooking(booking),
       });
     }
 
@@ -623,7 +625,7 @@ const confirmBookingArrival = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Arrival confirmed successfully.',
-      data: withoutVerificationOtp(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
     });
   } catch (error) {
     if (error.statusCode === 409) {

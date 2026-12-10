@@ -1407,23 +1407,34 @@ class _DriverRequestQueueScreenState extends State<DriverRequestQueueScreen>
                       borderRadius: AppSpacing.radiusMd,
                       border: Border.all(color: AppColors.border),
                     ),
-                    child: IconButton(
-                      icon: const Icon(
-                        Icons.phone_rounded,
-                        color: AppColors.primary,
-                        size: 20,
-                      ),
-                      tooltip: 'Call Passenger',
-                      onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Contact ${passenger?.name}: ${passenger?.phone}',
-                            ),
-                            backgroundColor: AppColors.primary,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          passenger!.phone,
+                          style: AppTypography.caption.copyWith(
+                            color: AppColors.onSurfaceVariant,
                           ),
-                        );
-                      },
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.phone_rounded,
+                            color: AppColors.primary,
+                            size: 20,
+                          ),
+                          tooltip: 'Call Passenger',
+                          onPressed: () {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Contact ${passenger.name}: ${passenger.phone}',
+                                ),
+                                backgroundColor: AppColors.primary,
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ],

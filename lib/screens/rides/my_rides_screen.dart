@@ -772,6 +772,8 @@ class _MyRidesScreenState extends State<MyRidesScreen>
     final passenger = booking.passenger;
     final isPending = booking.status == 'PENDING';
     final isAccepted = booking.status == 'ACCEPTED';
+    final canSeeContact =
+        booking.status == 'ACCEPTED' || booking.status == 'COMPLETED';
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -814,7 +816,8 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    if (passenger?.phone.isNotEmpty ?? false)
+                    if (canSeeContact &&
+                        (passenger?.phone.isNotEmpty ?? false))
                       Text(
                         passenger!.phone,
                         style: AppTypography.caption.copyWith(
@@ -1608,6 +1611,8 @@ class _MyRidesScreenState extends State<MyRidesScreen>
     final driver = ride?.driver;
     final isAccepted = booking.status == 'ACCEPTED';
     final isPending = booking.status == 'PENDING';
+    final canSeeContact =
+        booking.status == 'ACCEPTED' || booking.status == 'COMPLETED';
     final rideIsCompleted = ride?.status == 'COMPLETED';
 
     return AppCard(
@@ -1642,7 +1647,7 @@ class _MyRidesScreenState extends State<MyRidesScreen>
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    if (driver?.phone.isNotEmpty == true)
+                    if (canSeeContact && driver?.phone.isNotEmpty == true)
                       Text(
                         driver!.phone,
                         style: AppTypography.caption.copyWith(

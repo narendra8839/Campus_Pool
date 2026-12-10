@@ -3,7 +3,9 @@ const { priceRide } = require('../services/ridePricingService');
 const { findActiveRide } = require('../services/rideOfferService');
 const { RoutingError } = require('../services/osrmService');
 const { rankRides } = require('../services/ncfService');
-const { withoutVerificationOtp } = require('../utils/bookingPrivacy');
+const {
+  withoutPrivateContactForUnacceptedBooking,
+} = require('../utils/bookingPrivacy');
 const { canTransitionRideStatus } = require('../utils/rideLifecycle');
 const {
   LIVE_LOCATION_MAX_AGE_MS,
@@ -452,7 +454,6 @@ const getRideById = async (req, res, next) => {
           select: {
             id: true,
             name: true,
-            phone: true,
             ratingAvg: true,
             ratingCount: true,
             gender: true,
@@ -496,7 +497,7 @@ const getRideById = async (req, res, next) => {
       success: true,
       data: {
         ...ride,
-        bookings: ride.bookings.map(withoutVerificationOtp),
+        bookings: ride.bookings.map(withoutPrivateContactForUnacceptedBooking),
       },
     });
   } catch (error) {
@@ -541,7 +542,7 @@ const getMyOfferedRides = async (req, res, next) => {
       count: rides.length,
       data: rides.map((ride) => ({
         ...ride,
-        bookings: ride.bookings.map(withoutVerificationOtp),
+        bookings: ride.bookings.map(withoutPrivateContactForUnacceptedBooking),
       })),
     });
   } catch (error) {

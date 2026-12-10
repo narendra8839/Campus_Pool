@@ -3,4 +3,26 @@ function withoutVerificationOtp(booking) {
   return safeBooking;
 }
 
-module.exports = { withoutVerificationOtp };
+function withoutPrivateContactForUnacceptedBooking(booking) {
+  const safeBooking = withoutVerificationOtp(booking);
+  if (['ACCEPTED', 'COMPLETED'].includes(booking.status)) {
+    return safeBooking;
+  }
+
+  if (safeBooking.passenger) {
+    const { phone, emergencyPhone, ...passenger } = safeBooking.passenger;
+    safeBooking.passenger = passenger;
+  }
+
+  if (safeBooking.ride?.driver) {
+    const { phone, ...driver } = safeBooking.ride.driver;
+    safeBooking.ride = { ...safeBooking.ride, driver };
+  }
+
+  return safeBooking;
+}
+
+module.exports = {
+  withoutPrivateContactForUnacceptedBooking,
+  withoutVerificationOtp,
+};
