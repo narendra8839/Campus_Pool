@@ -62,3 +62,42 @@ test('shares both users phone numbers after the booking is accepted', () => {
   assert.equal(safeBooking.passenger.phone, '1111111111');
   assert.equal(safeBooking.ride.driver.phone, '2222222222');
 });
+
+test('uses stable ride-specific aliases while preserving the viewer name', () => {
+  const booking = {
+    id: 'booking-1',
+    rideId: 'ride-1',
+    status: 'ACCEPTED',
+    passenger: { id: 'passenger-1', name: 'Passenger Real Name' },
+    ride: {
+      id: 'ride-1',
+      driver: { id: 'driver-1', name: 'Driver Real Name' },
+    },
+  };
+
+  const firstView = withoutPrivateContactForUnacceptedBooking(
+    booking,
+    'driver-1',
+  );
+  const refreshedView = withoutPrivateContactForUnacceptedBooking(
+    booking,
+    'driver-1',
+  );
+  const passengerView = withoutPrivateContactForUnacceptedBooking(
+    booking,
+    'passenger-1',
+  );
+  const anotherRideView = withoutPrivateContactForUnacceptedBooking(
+    { ...booking, id: 'booking-2', rideId: 'ride-2' },
+    'driver-1',
+  );
+
+  assert.equal(firstView.passenger.name, refreshedView.passenger.name);
+  assert.notEqual(firstView.passenger.name, 'Passenger Real Name');
+  assert.notEqual(firstView.passenger.name, anotherRideView.passenger.name);
+  assert.equal(firstView.ride.driver.name, 'Driver Real Name');
+  assert.equal(passengerView.passenger.name, 'Passenger Real Name');
+  assert.notEqual(passengerView.ride.driver.name, 'Driver Real Name');
+  assert.equal(firstView.passenger.id, 'passenger-1');
+  assert.equal(firstView.passenger.phone, undefined);
+});

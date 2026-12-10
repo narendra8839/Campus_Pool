@@ -4,8 +4,9 @@ const { findActiveRide } = require('../services/rideOfferService');
 const { RoutingError } = require('../services/osrmService');
 const { rankRides } = require('../services/ncfService');
 const {
-  withoutPrivateContactForUnacceptedBooking,
+  withRideParticipantAliases,
 } = require('../utils/bookingPrivacy');
+const { getRepeatPairCutoff } = require('../services/repeatPairingService');
 const {
   canTransitionRideStatus,
   hasDepartureTimeArrived,
@@ -403,7 +404,7 @@ const searchRides = async (req, res, next) => {
     const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
     const take = parseInt(limit, 10);
 
-    const [rides, total] = await Promise.all([
+    const [rides, total, completedPairings] = await Promise.all([
       prisma.ride.findMany({
         where,
         include: {
@@ -428,9 +429,33 @@ const searchRides = async (req, res, next) => {
         take,
       }),
       prisma.ride.count({ where }),
+      prisma.booking.findMany({
+        where: {
+          passengerId: req.user.id,
+          status: { in: ['ACCEPTED', 'COMPLETED'] },
+          ride: {
+            is: {
+              status: 'COMPLETED',
+              departureTime: { gte: getRepeatPairCutoff() },
+            },
+          },
+        },
+        select: { ride: { select: { driverId: true } } },
+      }),
     ]);
 
-    const rankedRides = rankRides(req.user?.id, rides);
+    const recentlyPairedDriverIds = new Set(
+      completedPairings.map(({ ride }) => ride.driverId),
+    );
+    const rankedRides = rankRides(req.user.id, rides).map((ride) =>
+      withRideParticipantAliases(
+        {
+          ...ride,
+          recentlyPaired: recentlyPairedDriverIds.has(ride.driverId),
+        },
+        req.user.id,
+      ),
+    );
     res.json({
       success: true,
       count: rankedRides.length,
@@ -498,10 +523,7 @@ const getRideById = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: {
-        ...ride,
-        bookings: ride.bookings.map(withoutPrivateContactForUnacceptedBooking),
-      },
+      data: withRideParticipantAliases(ride, req.user.id),
     });
   } catch (error) {
     next(error);
@@ -543,10 +565,7 @@ const getMyOfferedRides = async (req, res, next) => {
     res.json({
       success: true,
       count: rides.length,
-      data: rides.map((ride) => ({
-        ...ride,
-        bookings: ride.bookings.map(withoutPrivateContactForUnacceptedBooking),
-      })),
+      data: rides.map((ride) => withRideParticipantAliases(ride, req.user.id)),
     });
   } catch (error) {
     next(error);

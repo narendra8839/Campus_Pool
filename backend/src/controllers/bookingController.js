@@ -12,8 +12,31 @@ const {
 const {
   withoutPrivateContactForUnacceptedBooking,
 } = require('../utils/bookingPrivacy');
+const {
+  bookingPairGroupKey,
+  getRepeatPairCutoff,
+  prioritizeNewPairsWithinGroups,
+} = require('../services/repeatPairingService');
 const { canRequestArrivalConfirmation } = require('../services/rideArrivalService');
 const RIDE_GENDER_PREFERENCES = new Set(['any', 'male', 'female', 'other']);
+
+async function getRecentlyPairedPassengerIds(driverId) {
+  const completedPairings = await prisma.booking.findMany({
+    where: {
+      status: { in: ['ACCEPTED', 'COMPLETED'] },
+      ride: {
+        is: {
+          driverId,
+          status: 'COMPLETED',
+          departureTime: { gte: getRepeatPairCutoff() },
+        },
+      },
+    },
+    select: { passengerId: true },
+  });
+
+  return new Set(completedPairings.map(({ passengerId }) => passengerId));
+}
 
 // @desc    Request a lift / book a seat
 // @route   POST /api/bookings
@@ -189,7 +212,7 @@ const createBooking = async (req, res, next) => {
     res.status(201).json({
       success: true,
       message: 'Lift request sent successfully to the driver',
-      data: withoutPrivateContactForUnacceptedBooking(booking),
+      data: withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
     });
   } catch (error) {
     next(error);
@@ -244,7 +267,7 @@ const respondToBooking = async (req, res, next) => {
     res.json({
       success: true,
       message: `Booking request ${status.toLowerCase()} successfully`,
-      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking, req.user.id),
     });
   } catch (error) {
     if (error instanceof BookingConflictError) {
@@ -298,7 +321,7 @@ const cancelBooking = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Booking cancelled successfully',
-      data: withoutPrivateContactForUnacceptedBooking(cancelledBooking),
+      data: withoutPrivateContactForUnacceptedBooking(cancelledBooking, req.user.id),
     });
   } catch (error) {
     if (error instanceof BookingConflictError) {
@@ -346,7 +369,9 @@ const getMyBookings = async (req, res, next) => {
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
+      data: bookings.map((booking) =>
+        withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
+      ),
     });
   } catch (error) {
     next(error);
@@ -398,10 +423,21 @@ const getRideBookings = async (req, res, next) => {
       orderBy: { createdAt: 'desc' },
     });
 
+    const recentPassengerIds = await getRecentlyPairedPassengerIds(req.user.id);
+    const prioritizedBookings = prioritizeNewPairsWithinGroups(
+      bookings,
+      recentPassengerIds,
+      (booking) => booking.passengerId,
+      bookingPairGroupKey,
+      (booking) => booking.status === 'PENDING',
+    );
+
     res.json({
       success: true,
       count: bookings.length,
-      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
+      data: prioritizedBookings.map((booking) =>
+        withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
+      ),
     });
   } catch (error) {
     next(error);
@@ -443,10 +479,21 @@ const getDriverBookings = async (req, res, next) => {
       orderBy: { createdAt: 'desc' },
     });
 
+    const recentPassengerIds = await getRecentlyPairedPassengerIds(req.user.id);
+    const prioritizedBookings = prioritizeNewPairsWithinGroups(
+      bookings,
+      recentPassengerIds,
+      (booking) => booking.passengerId,
+      bookingPairGroupKey,
+      (booking) => booking.status === 'PENDING',
+    );
+
     res.json({
       success: true,
-      count: bookings.length,
-      data: bookings.map(withoutPrivateContactForUnacceptedBooking),
+      count: prioritizedBookings.length,
+      data: prioritizedBookings.map((booking) =>
+        withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
+      ),
     });
   } catch (error) {
     next(error);
@@ -485,7 +532,7 @@ const requestBookingArrivalConfirmation = async (req, res, next) => {
       return res.json({
         success: true,
         message: 'Arrival confirmation has already been requested.',
-        data: withoutPrivateContactForUnacceptedBooking(booking),
+        data: withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
       });
     }
 
@@ -529,7 +576,7 @@ const requestBookingArrivalConfirmation = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Arrival confirmation requested from the passenger.',
-      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking, req.user.id),
     });
   } catch (error) {
     next(error);
@@ -564,7 +611,7 @@ const confirmBookingArrival = async (req, res, next) => {
       return res.json({
         success: true,
         message: 'Arrival was already confirmed.',
-        data: withoutPrivateContactForUnacceptedBooking(booking),
+        data: withoutPrivateContactForUnacceptedBooking(booking, req.user.id),
       });
     }
 
@@ -625,7 +672,7 @@ const confirmBookingArrival = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Arrival confirmed successfully.',
-      data: withoutPrivateContactForUnacceptedBooking(updatedBooking),
+      data: withoutPrivateContactForUnacceptedBooking(updatedBooking, req.user.id),
     });
   } catch (error) {
     if (error.statusCode === 409) {

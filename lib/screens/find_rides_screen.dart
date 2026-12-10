@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../components/components.dart';
 import '../models/ride_model.dart';
@@ -8,6 +9,7 @@ import '../services/route_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_typography.dart';
+import '../utils/repeat_pairing_preference.dart';
 import 'auto_groups/auto_groups_screen.dart';
 import 'ride_details_screen.dart';
 
@@ -223,8 +225,52 @@ class _FindRidesScreenState extends State<FindRidesScreen> {
         });
         break;
     }
-    return list;
+
+    return prioritizeNewPairsWithinGroups(
+      items: list,
+      wasRecentlyPaired: (ride) => ride.recentlyPaired,
+      groupKeyFor: _pairingPreferenceGroupKey,
+    );
   }
+
+  String? _pairingPreferenceGroupKey(RideModel ride) {
+    final corridorId = ride.corridorId;
+    final originHubId = ride.originHub?.id;
+    final destinationHubId = ride.destinationHub?.id;
+    final routeKey = corridorId?.isNotEmpty == true
+        ? 'corridor:$corridorId'
+        : originHubId?.isNotEmpty == true &&
+              destinationHubId?.isNotEmpty == true
+        ? 'hubs:$originHubId:$destinationHubId'
+        : 'route:${_normalizeLocation(ride.originName)}>${_normalizeLocation(ride.destName)}';
+    final departureBucket =
+        ride.departureTime.millisecondsSinceEpoch ~/
+        const Duration(minutes: 30).inMilliseconds;
+    final fareBand = ride.contribution > 0 && ride.contribution.isFinite
+        ? (math.log(ride.contribution) / math.log(1.1)).floor().toString()
+        : 'unknown';
+    var suitabilityBand = '';
+    switch (_currentSort) {
+      case SortOption.bestMatch:
+        suitabilityBand = ((ride.matchAcceptanceProbability ?? 0) / 0.05)
+            .floor()
+            .toString();
+        break;
+      case SortOption.topRated:
+        suitabilityBand = ((ride.driver?.ratingAvg ?? 5.0) / 0.2)
+            .floor()
+            .toString();
+        break;
+      case SortOption.earliest:
+      case SortOption.lowestPrice:
+        break;
+    }
+
+    return '$routeKey|$departureBucket|$fareBand|$suitabilityBand';
+  }
+
+  String _normalizeLocation(String value) =>
+      value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
   void _clearAllFilters() {
     setState(() {

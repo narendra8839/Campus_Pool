@@ -26,6 +26,7 @@ class RideModel {
   final double contribution;
   final String passengerGenderPreference;
   final double? matchAcceptanceProbability;
+  final bool recentlyPaired;
   final String notes;
   final String status;
   final List<BookingModel> bookings;
@@ -56,6 +57,7 @@ class RideModel {
     this.contribution = 0.0,
     this.passengerGenderPreference = 'any',
     this.matchAcceptanceProbability,
+    this.recentlyPaired = false,
     this.notes = '',
     this.status = 'SCHEDULED',
     this.bookings = const [],
@@ -144,6 +146,7 @@ class RideModel {
         json,
         'matchAcceptanceProbability',
       ),
+      recentlyPaired: json['recentlyPaired'] == true,
       notes: _parseString(json, 'notes'),
       status: _parseString(json, 'status', defaultValue: 'SCHEDULED'),
       bookings: parsedBookings,
@@ -197,6 +200,7 @@ class RideModel {
       'contribution': contribution,
       'passengerGenderPreference': passengerGenderPreference,
       'matchAcceptanceProbability': matchAcceptanceProbability,
+      'recentlyPaired': recentlyPaired,
       'notes': notes,
       'status': status,
       'bookings': bookings.map((b) => b.toJson()).toList(),
