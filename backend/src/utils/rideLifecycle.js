@@ -9,4 +9,14 @@ function canTransitionRideStatus(currentStatus, nextStatus) {
   return RIDE_TRANSITIONS[currentStatus]?.has(nextStatus) ?? false;
 }
 
-module.exports = { canTransitionRideStatus };
+function hasDepartureTimeArrived(departureTime, now = new Date()) {
+  const departureTimestamp = new Date(departureTime).getTime();
+  const currentTimestamp = new Date(now).getTime();
+  return (
+    Number.isFinite(departureTimestamp) &&
+    Number.isFinite(currentTimestamp) &&
+    currentTimestamp >= departureTimestamp
+  );
+}
+
+module.exports = { canTransitionRideStatus, hasDepartureTimeArrived };

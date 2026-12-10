@@ -6,7 +6,10 @@ const { rankRides } = require('../services/ncfService');
 const {
   withoutPrivateContactForUnacceptedBooking,
 } = require('../utils/bookingPrivacy');
-const { canTransitionRideStatus } = require('../utils/rideLifecycle');
+const {
+  canTransitionRideStatus,
+  hasDepartureTimeArrived,
+} = require('../utils/rideLifecycle');
 const {
   LIVE_LOCATION_MAX_AGE_MS,
   canRequestArrivalConfirmation,
@@ -742,6 +745,25 @@ const updateRideStatus = async (req, res, next) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      if (status === 'ONGOING') {
+        const currentRide = await tx.ride.findUnique({
+          where: { id: ride.id },
+          select: { status: true, departureTime: true },
+        });
+        if (!currentRide || currentRide.status !== 'SCHEDULED') {
+          const error = new Error('Ride status changed. Refresh and try again.');
+          error.statusCode = 409;
+          throw error;
+        }
+        if (!hasDepartureTimeArrived(currentRide.departureTime)) {
+          const error = new Error(
+            'You can start this ride only at or after its scheduled departure time.',
+          );
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+
       if (status === 'COMPLETED') {
         const unconfirmedBookings = await tx.booking.count({
           where: { rideId: ride.id, status: 'ACCEPTED' },
